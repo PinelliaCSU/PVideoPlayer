@@ -173,3 +173,12 @@ mac {
 
 RESOURCES += \
     res.qrc
+
+# qmake PVideoPlayer.pro CONFIG+=backend_tests builds the real-backend regression suite.
+contains(CONFIG, backend_tests) {
+    QT += testlib network
+    CONFIG += console testcase
+    TARGET = pvideo_backend_tests
+    SOURCES -= src/application/main.cpp
+    SOURCES += tests/tst_realbackend.cpp
+}

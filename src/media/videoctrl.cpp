@@ -9,8 +9,10 @@
 #include<QFileInfo>
 #include <QStringList>
 #include <cmath>
+#include <algorithm>
 #include <QMutex>
 #include "framecapture.h"
+#include "medialocator.h"
 #if defined(_WIN32)
 #include <objbase.h>
 #endif
@@ -27,8 +29,6 @@
 
 // 是否开启丢帧，不开始为-1，开启为1
 static int framedrop = -1;
-// 是否开启不限制缓存，-1不开启，开启为1
-static int infiniteBuffer = -1;
 /*
  * mark：这里应该是外部传入的，
  * 作用：设置播放总时长，AV_NOPTS_VALUE 为无限。假设设置 1 min，那么视频播放一分钟后自动结束，不管你这个视频有多长都没用【当然实际上单位是微秒】
@@ -59,13 +59,15 @@ static int64_t g_audio_callback_time;
  * mark：默认是5，表示每次快进快退 5s
  */
 const int SEEK_INCR = 5;
-#define FF_QUIT_EVENT    (SDL_USEREVENT + 2)
+// FFmpeg may log credentials as URL fragments or HTTP headers.
+static std::atomic<bool> networkPlayback{false};
+static std::atomic<bool> networkExtraction{false};
 
 static FILE *log_file = NULL;
 // 自定义日志回调
 static void log_callback(void *ptr, int level, const char *fmt, va_list vl) {
     // 小于 av_log_get_level 不输出
-    if (level <= av_log_get_level()) {
+    if (!networkPlayback && !networkExtraction && level <= av_log_get_level()) {
         // 记录当前时间
         SYSTEMTIME st;
         GetLocalTime(&st);
@@ -77,7 +79,10 @@ static void log_callback(void *ptr, int level, const char *fmt, va_list vl) {
         // 输出到文件
         if (log_file) {
             fprintf(log_file, "[%s] ", time_buf);
-            vfprintf(log_file, fmt, vl);
+            va_list copy;
+            va_copy(copy, vl);
+            vfprintf(log_file, fmt, copy);
+            va_end(copy);
             fflush(log_file);
         }
 
@@ -85,6 +90,13 @@ static void log_callback(void *ptr, int level, const char *fmt, va_list vl) {
         fprintf(stderr, "[%s] ", time_buf);
         vfprintf(stderr, fmt, vl);
     }
+}
+
+static int64_t addTimestamp(int64_t value, int64_t delta)
+{
+    if (delta > 0 && value > INT64_MAX - delta) return INT64_MAX;
+    if (delta < 0 && value < INT64_MIN - delta) return INT64_MIN;
+    return value + delta;
 }
 
 int decode_interrupt_cb(void *ctx) {
@@ -173,7 +185,6 @@ VideoCtrl::VideoCtrl(QObject *parent):
     m_frame_height(0),
     m_is_full_screen(false),
     m_audio_speed_convert(nullptr),
-    m_stop_emitted(false),
     m_video_open(false),
     m_frame_sar({0, 1}),
     m_frame_flip_v(false),
@@ -186,16 +197,11 @@ bool VideoCtrl::init() {
     if (m_init)
         return true;
 
-    if (ConnectionSignalSlots() == false)
-    {
-        return false;
-    }
-
     // 设置日志级别（可选）
     // av_log_set_level(AV_LOG_TRACE);
     // 打开日志文件
     log_file = fopen("PVideo-player.log", "w");
-    if (!log_file) return -1;
+    // Logging to stderr also works in read-only install directories.
 
     // 注册回调
     av_log_set_callback(log_callback);
@@ -210,12 +216,6 @@ bool VideoCtrl::init() {
     m_screen_height = 1080;
 
     m_init = true;
-    return true;
-}
-
-bool VideoCtrl::ConnectionSignalSlots()
-{
-    connect(this, &VideoCtrl::SigStop, &VideoCtrl::OnStop);
     return true;
 }
 
@@ -276,23 +276,27 @@ void VideoCtrl::start_play(QString filename, WId play_wid) {
     emit SigStartPlay(filename);
 
     m_play_wid = play_wid;
-    m_stop_emitted = false; // 重置停止标志
     m_current_file = filename;
     m_user_stop = false; // 重置用户停止标志
 
 
-    char filename_c[1024] = {};
-    sprintf(filename_c, "%s", filename.toStdString().c_str());
-
-    VideoState *is = stream_open(filename_c);
+    networkPlayback = MediaLocator::isNetworkStream(filename);
+    m_play_loop = true;
+    m_idle_loop = true;
+    VideoState *is = stream_open(filename.toUtf8().constData());
     if (!is) {
         av_log_error("Failed to initialize!\n");
-        m_cur_stream = nullptr;
-        emit SigError(tr("无法打开媒体：%1").arg(filename));
+        networkPlayback = false;
+        m_play_loop = false;
+        m_idle_loop = false;
+        emit SigError(tr("无法打开媒体"));
         return;
     }
 
-    m_cur_stream = is;
+    {
+        QMutexLocker lock(&m_stream_mutex);
+        m_cur_stream = is;
+    }
     m_play_loop_thread = std::thread(&VideoCtrl::loop_thread, this, is);
     return;
 }
@@ -458,6 +462,7 @@ void VideoCtrl::read_thread(VideoState *is) {
     int pkt_ts = 0;
 
     if (!wait_mutex) {
+        ret = AVERROR(ENOMEM);
         av_log_error("SDL_CreateMutex failed %s\n", SDL_GetError());
         goto fail;
     }
@@ -465,14 +470,12 @@ void VideoCtrl::read_thread(VideoState *is) {
     memset(stream_index, -1, sizeof(stream_index));
     is->eof = 0;
     if (!is->demux_reader.open(is->filename.c_str(), decode_interrupt_cb, is)) {
-        av_log_error("cannot open %s\n", is->filename.c_str());
+        av_log_error("cannot open media\n");
         ret = -1;
         goto fail;
     }
     ic = is->demux_reader.context();
 
-    // 输出视频信息，可以不写
-    av_dump_format(ic, 0, is->filename.c_str(), 0);
 
     is->ic = ic;
 
@@ -495,10 +498,6 @@ void VideoCtrl::read_thread(VideoState *is) {
     is->max_frame_duration = (ic->iformat->flags & AVFMT_TS_DISCONT) ? 10.0 : 3600.0;
 
     is->realtime = is_realtime(ic);
-
-    if (isCurrentSession(is)) {
-        emit SigVideoTotalSeconds(ic->duration / AV_TIME_BASE);
-    }
 
     // 如果有自己期望的视频流，那么这里就先尝试使用期望的视频流
     for (int i = 0; i < ic->nb_streams; i++) {
@@ -552,9 +551,13 @@ void VideoCtrl::read_thread(VideoState *is) {
     // 流已打开，采集静态媒体信息供播放信息面板展示
     updateMediaInfo(is);
 
-    // 如果是实时流，那么无限缓冲
-    if (infiniteBuffer < 0 && is->realtime)
-        infiniteBuffer = 1;
+    is->media_start = ic->start_time == AV_NOPTS_VALUE ? 0 : ic->start_time;
+    is->media_duration = ic->duration;
+    is->position_us = is->media_start;
+    is->ready = true;
+    if (isCurrentSession(is)) {
+        emit SigVideoTotalSeconds(ic->duration / AV_TIME_BASE);
+    }
 
     // 从视频中读取包
     while (true) {
@@ -586,13 +589,13 @@ void VideoCtrl::read_thread(VideoState *is) {
              * 其中+2，-2是为了边界保护，避免刚好卡在临界值导致找不到关键帧，这个我也不太清楚什么情况会导致这样，但是毕竟ffplay这么写了
              *
              */
-            int64_t seek_min = is->seek_rel > 0 ? seek_target - is->seek_rel + 2 : INT64_MIN;
-            int64_t seek_max = is->seek_rel < 0 ? seek_target - is->seek_rel - 2 : INT64_MAX;
+            int64_t seek_min = is->seek_rel > 0 ? addTimestamp(seek_target, 2 - is->seek_rel) : INT64_MIN;
+            int64_t seek_max = is->seek_rel < 0 ? addTimestamp(seek_target, -2 - is->seek_rel) : INT64_MAX;
 
             ret = avformat_seek_file(ic, -1, seek_min, seek_target, seek_max, is->seek_flags);
             // seek成功则清空队列里面的数据,这样队列里面拿到的最新数据就是seek后的数据
             if (ret < 0) {
-                av_log_error("%s: error while seeking\n", is->ic->filename);
+                av_log_error("error while seeking\n");
             } else {
                 if (is->audio_stream >= 0) {
                     packet_queue_flush(&is->audioq);
@@ -627,10 +630,9 @@ void VideoCtrl::read_thread(VideoState *is) {
         }
         /* if the queue are full, no need to read more */
         // 限制pkt的缓存数量
-        if (infiniteBuffer<1 &&
-            (is->audioq.size + is->videoq.size + is->subtitleq.size > MAX_QUEUE_SIZE
+        if (is->audioq.size + is->videoq.size >= MAX_QUEUE_SIZE
              || (stream_has_enough_packets(is->video_st, is->video_stream, &is->videoq) &&
-                 stream_has_enough_packets(is->audio_st, is->audio_stream, &is->audioq)))) {
+                 stream_has_enough_packets(is->audio_st, is->audio_stream, &is->audioq))) {
             /*
              * mark：wait 10 ms
              * 这段代码的作用是短暂休眠读取线程，它是一个线程同步机制，具体来说：
@@ -650,21 +652,14 @@ void VideoCtrl::read_thread(VideoState *is) {
         // 如果在非暂停状态下，没有视频流或者解码器解码结束了，就代表视频文件读取完毕了，结束播放
         if (!is->paused && (!is->video_st || (is->viddec.finished == is->videoq.serial && frame_queue_nb_remaining(&is->pictq) == 0))
             && (!is->audio_st || (is->auddec.finished == is->audioq.serial && frame_queue_nb_remaining(&is->sampq) == 0))) {
-            /*
-             * mark：使用标志位确保 SigStop 只发送一次，防止在 abort_request 被设置之前重复触发。
-             * 流程：这里发射 SigStop → OnStop 设置 m_play_loop=false → loop_thread 退出循环 → do_exit 设置 abort_request=1 → 这里 while 循环检测到 abort_request 后 break
-             */
-            if (!m_stop_emitted && isCurrentSession(is)) {
-                m_stop_emitted = true;
-                emit SigStop();
-            }
-            continue;
+            m_play_loop = false;
+            break;
         }
 
         ret = is->demux_reader.read(pkt);
         if (ret < 0) {
             // 如果文件读取结束了？
-            if ((ret == AVERROR_EOF || avio_feof(ic->pb)) && !is->eof) {
+            if ((ret == AVERROR_EOF || (ic->pb && avio_feof(ic->pb))) && !is->eof) {
                 /*
                 * mark：这里放一个空包是为了冲刷解码器，将解码器中剩余的数据读取出来。这里可能会被反复调用，但是不会有问题。
                 */
@@ -678,7 +673,7 @@ void VideoCtrl::read_thread(VideoState *is) {
             }
             // IO坏了肯定要退出的
             if (ic->pb && ic->pb->error)
-                break;
+                goto fail;
             /*
              * mark：如上相同地方
              */
@@ -718,15 +713,9 @@ void VideoCtrl::read_thread(VideoState *is) {
 
     ret = 0;
 fail:
-    if (ret != 0) {
-        is->demux_reader.close();
-        is->ic = nullptr;
-    }
-    if (ret != 0) {
-        SDL_Event event;
-        event.type = FF_QUIT_EVENT;
-        event.user.data1 = is;
-        SDL_PushEvent(&event);
+    if (ret != 0 && !is->abort_request) {
+        is->failed = true;
+        m_play_loop = false;
     }
     SDL_DestroyMutex(wait_mutex);
     return;
@@ -919,7 +908,7 @@ void sdl_audio_callback(void *opaque, Uint8 *stream, int len) {
                     sonicDestroyStream(controller->m_audio_speed_convert);
                 }
                 // 创建新sonic
-                controller->m_audio_speed_convert = sonicCreateStream(controller->get_target_frequency(), controller->get_target_channels());
+                controller->m_audio_speed_convert = sonicCreateStream(is->audio_tgt.freq, is->audio_tgt.channels);
                 // 设置变速系数
                 sonicSetSpeed(controller->m_audio_speed_convert, controller->get_playback_rate());
                 sonicSetPitch(controller->m_audio_speed_convert, 1.0);
@@ -933,7 +922,7 @@ void sdl_audio_callback(void *opaque, Uint8 *stream, int len) {
              * 或者切换音频流的时候，情况和上面是一样的
              */
             if (!controller->is_normal_playback_rate() && !controller->m_audio_speed_convert) {
-                controller->m_audio_speed_convert = sonicCreateStream(controller->get_target_frequency(), controller->get_target_channels());
+                controller->m_audio_speed_convert = sonicCreateStream(is->audio_tgt.freq, is->audio_tgt.channels);
                 sonicSetSpeed(controller->m_audio_speed_convert, controller->get_playback_rate());
                 sonicSetPitch(controller->m_audio_speed_convert, 1.0);
                 sonicSetRate(controller->m_audio_speed_convert, 1.0);
@@ -1596,10 +1585,13 @@ int VideoCtrl::queue_picture(VideoState *is, AVFrame *src_frame, double pts, dou
 }
 
 void VideoCtrl::do_exit(VideoState *is) {
-    if (is) {
-        stream_close(is);
+    const int epoch = is->session_epoch;
+    {
+        QMutexLocker lock(&m_stream_mutex);
         m_cur_stream = nullptr;
     }
+    const bool failed = stream_close(is);
+    networkPlayback = false;
 
     // 重新创建渲染器和纹理--因为渲染器一定会失效，所以我们直接创建一个新的
     if (m_video_output_resources.window()) {
@@ -1635,17 +1627,19 @@ void VideoCtrl::do_exit(VideoState *is) {
     // 这里不销毁窗口，因为窗口我们需要一直渲染
     m_video_open = false; // 标记视频窗口已关闭--其实是播放状态的关闭，窗口实际还在使用
     // 切换文件时旧会话的结束事件属于过期事件，不投递给播放服务
-    if (!isCurrentSession(is)) {
+    if (!m_session.matches(epoch)) {
         return;
     }
-    if (m_user_stop) {
+    if (failed && !m_user_stop) {
+        emit SigError(tr("无法打开或读取媒体"));
+    } else if (m_user_stop) {
         emit SigUserStopFinished();
     } else {
         emit SigStopFinished();
     }
 }
 
-void VideoCtrl::stream_close(VideoState *is) {
+bool VideoCtrl::stream_close(VideoState *is) {
     is->abort_request = 1;
     if (is->read_tid.joinable()) {
         is->read_tid.join();
@@ -1668,10 +1662,9 @@ void VideoCtrl::stream_close(VideoState *is) {
 
     is->owned_continue_read_thread.reset();
 
+    const bool failed = is->failed;
     delete is;
-
-    // 关闭 stem 资源
-    //CloseStemSource();
+    return failed;
 }
 
 void VideoCtrl::stream_component_close(VideoState *is, int stream_index) {
@@ -1735,14 +1728,11 @@ void VideoCtrl::stream_component_close(VideoState *is, int stream_index) {
 }
 
 void VideoCtrl::loop_thread(VideoState *curStream) {
-    SDL_Event event;
-    double incr, pos, frac;
+    SDL_Event event{};
 
-    m_play_loop = true;
-    m_idle_loop = true;  // 在线程启动时设置，若 start_play 已将其置为 false 则空闲循环不会进入
     while (m_play_loop) {
-        double x;
         refresh_loop_wait_event(curStream, &event);
+        if (!m_play_loop) break;
         // 处理键盘事件
         switch (event.type) {
         case SDL_WINDOWEVENT:
@@ -1768,8 +1758,7 @@ void VideoCtrl::loop_thread(VideoState *curStream) {
             break;
         // 退出
         case SDL_QUIT:
-        case FF_QUIT_EVENT:
-            do_exit(m_cur_stream);
+            m_play_loop = false;
             break;
         default:
             break;
@@ -1846,6 +1835,10 @@ void VideoCtrl::refresh_loop_wait_event(VideoState *is, SDL_Event *event) {
          * 播放信息面板需要的缓冲统计：暂停时也要刷新，
          * 否则面板会一直停留在暂停前的数值。
          */
+        if (!is->ready) {
+            SDL_PumpEvents();
+            continue;
+        }
         refreshMediaInfoBuffers(is);
         /*
          * mark: 这个 if (!is->paused || is->force_refresh)  其实是一个优化，即暂停状态下不需要刷新图片，那么不需要进入 video_refresh 方法，不用浪费 CPU 资源
@@ -1993,11 +1986,10 @@ void VideoCtrl::video_refresh(void *arg, double *remainingTime) {
      */
     is->force_refresh = 0;
 
-    //    todo:步长的时候会导致 get_master_clock = NAN 会存在问题吧
-    double clock = get_master_clock(is);
-    if (!std::isnan(clock) && clock >= 0 && isCurrentSession(is)) {
-        double media_time = clock;
-        emit SigVideoPlaySeconds((int)media_time);
+    const double clock = get_master_clock(is);
+    if (std::isfinite(clock) && clock >= 0 && clock <= INT_MAX && isCurrentSession(is)) {
+        is->position_us = static_cast<int64_t>(clock * AV_TIME_BASE);
+        emit SigVideoPlaySeconds(static_cast<int>(clock));
     }
 }
 
@@ -2072,7 +2064,7 @@ void VideoCtrl::video_display(VideoState *is) {
     */
     if (!m_video_open)
         video_open();
-    if (m_video_output_resources.renderer()) {
+    if (m_video_open && m_video_output_resources.renderer()) {
         if (g_show_rect_mutex.tryLock()) {
             m_video_output_resources.beginFrame();
             video_image_display(is);
@@ -2092,13 +2084,15 @@ void VideoCtrl::video_open() {
 
     if (!m_video_output_resources.ensureWindow((void *)m_play_wid, &w, &h)) {
         av_log_error("SDL create window error");
-        do_exit(m_cur_stream);
+        m_cur_stream->failed = true;
+        m_play_loop = false;
         return;
     }
 
     if (!m_video_output_resources.ensureRenderer()) {
         av_log_error("SDL create render error");
-        do_exit(m_cur_stream);
+        m_cur_stream->failed = true;
+        m_play_loop = false;
         return;
     }
 
@@ -2226,10 +2220,13 @@ int VideoCtrl::upload_texture(SDL_Texture *tex, AVFrame *frame, SwsContextPtr &i
 
 // 判断是否有足够的包，其实就是说还需不需要写入数据了，要不要等一等了
 int VideoCtrl::stream_has_enough_packets(AVStream *st, int stream_id, PacketQueue *queue) {
-    return stream_id < 0 ||
-           queue->abort_request ||
-           (st->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
-           queue->nb_packets > MIN_FRAMES && (!queue->duration || av_q2d(st->time_base) * queue->duration > 1.0);
+    if (stream_id < 0 || !st || queue->abort_request || (st->disposition & AV_DISPOSITION_ATTACHED_PIC))
+        return true;
+    SDL_LockMutex(queue->mutex);
+    const bool enough = queue->nb_packets > MIN_FRAMES &&
+            (!queue->duration || av_q2d(st->time_base) * queue->duration > 1.0);
+    SDL_UnlockMutex(queue->mutex);
+    return enough;
 }
 
 bool VideoCtrl::get_playback_change() {
@@ -2244,20 +2241,6 @@ float VideoCtrl::get_playback_rate() {
     return m_settings.rate();
 }
 
-int64_t VideoCtrl::get_target_frequency() {
-    if (m_cur_stream) {
-        return m_cur_stream->audio_tgt.freq;
-    }
-    return NORMAL_SAMPLE_RATES;
-}
-
-int VideoCtrl::get_target_channels() {
-    if (m_cur_stream) {
-        return m_cur_stream->audio_tgt.channels;
-    }
-    return NORMAL_CHANNELS;
-}
-
 bool VideoCtrl::is_normal_playback_rate() {
     // 在 0.99 ~ 1.01 之间，那么就是正常播放速度，因为我们用的 float，它不一定计算出来刚好就是1，后面可能会有浮点数误差，所以这里加个范围判断
     if (m_settings.rate() > 0.99 && m_settings.rate() < 1.01) {
@@ -2269,6 +2252,7 @@ bool VideoCtrl::is_normal_playback_rate() {
 
 void VideoCtrl::OnSetSpeed(float speed)
 {
+    QMutexLocker lock(&m_stream_mutex);
     if (speed < PLAYBACK_RATE_MIN || speed > PLAYBACK_RATE_MAX) {
         return;
     }
@@ -2277,13 +2261,16 @@ void VideoCtrl::OnSetSpeed(float speed)
 
 void VideoCtrl::OnPause()
 {
+    QMutexLocker lock(&m_stream_mutex);
     if (m_cur_stream == nullptr) {
         // 如果现在在非播放状态，那么暂停/恢复播放按钮就变成了开启播放视频功能了【播放当前播放结束的视频】
         if (!m_current_file.isEmpty()) {
+            lock.unlock();
             start_play(m_current_file, m_play_wid);
         }
         return;
     }
+    if (!m_cur_stream->ready) return;
     toggle_pause(m_cur_stream);
     emit SigPauseStat(m_cur_stream->paused);
 }
@@ -2292,7 +2279,6 @@ void VideoCtrl::OnStop()
 {
     qDebug() << "play stop";
     m_play_loop = false;
-    m_stop_emitted = true; // 标记已发送停止信号
 
 }
 
@@ -2305,6 +2291,7 @@ void VideoCtrl::OnUserStop()
 
 void VideoCtrl::OnPlayVolume(double percent)
 {
+    QMutexLocker lock(&m_stream_mutex);
     m_settings.setVolumeRatio(percent);
     if(m_cur_stream == nullptr) {
         return;
@@ -2314,50 +2301,28 @@ void VideoCtrl::OnPlayVolume(double percent)
 
 void VideoCtrl::OnPlaySeek(double percent)
 {
-    if(m_cur_stream == nullptr) {
+    QMutexLocker lock(&m_stream_mutex);
+    if (!m_cur_stream || !m_cur_stream->ready || m_cur_stream->media_duration <= 0 ||
+        !std::isfinite(percent) || percent < 0 || percent > 1)
         return;
-    }
-    int64_t ts = percent * m_cur_stream->ic->duration;
-    //    如果指定了从第几秒开始播放，那么seek的时候最小值需要加上这个时间
-    if(m_cur_stream->ic->start_time != AV_NOPTS_VALUE) {
-        ts += m_cur_stream->ic->start_time;
-    }
-    stream_seek(m_cur_stream, ts, 0);
+    const auto duration = m_cur_stream->media_duration;
+    const int64_t offset = percent == 1 ? duration : static_cast<int64_t>(percent * duration);
+    stream_seek(m_cur_stream, addTimestamp(m_cur_stream->media_start, offset), 0);
 }
 
 void VideoCtrl::OnSeekForward()
 {
-    if (m_cur_stream == nullptr)
-    {
-        return;
-    }
-
-    double current_time = get_master_clock(m_cur_stream);
-    int target_seconds = (int)(current_time + SEEK_INCR);
-    stream_seek_forward();
-
-    // 发出快进完成信号
-    emit SigSeekForwardCompleted(target_seconds);
+    stream_seek_incr(SEEK_INCR);
 }
 
 void VideoCtrl::OnSeekBack()
 {
-    if (m_cur_stream == nullptr)
-    {
-        return;
-    }
-
-    double current_time = get_master_clock(m_cur_stream);
-    int target_seconds = (int)(current_time - SEEK_INCR);
-    if (target_seconds < 0) target_seconds = 0;
-    stream_seek_back();
-
-    // 发出快退完成信号
-    emit SigSeekBackCompleted(target_seconds);
+    stream_seek_incr(-SEEK_INCR);
 }
 
 void VideoCtrl::OnAddVolume()
 {
+    QMutexLocker lock(&m_stream_mutex);
     if (m_cur_stream == nullptr)
     {
         return;
@@ -2367,6 +2332,7 @@ void VideoCtrl::OnAddVolume()
 
 void VideoCtrl::OnSubVolume()
 {
+    QMutexLocker lock(&m_stream_mutex);
     if (m_cur_stream == nullptr)
     {
         return;
@@ -2376,7 +2342,8 @@ void VideoCtrl::OnSubVolume()
 
 void VideoCtrl::OnStep()
 {
-    if (m_cur_stream == nullptr)
+    QMutexLocker lock(&m_stream_mutex);
+    if (!m_cur_stream || !m_cur_stream->ready)
     {
         return;
     }
@@ -2427,11 +2394,6 @@ void VideoCtrl::step_to_next_frame(VideoState *is) {
  * rel： 允许相对偏移量
  */
 void VideoCtrl::stream_seek(VideoState *is, int64_t pos, int64_t rel) {
-    double current_time = get_master_clock(is);
-    int64_t target_seconds = pos / AV_TIME_BASE;
-    av_log_info("seek start, from %02d:%02d:%02d to %02d:%02d:%02d\n",
-                (int)current_time / 3600, ((int)current_time % 3600) / 60, (int)current_time % 60, (int)target_seconds / 3600, ((int)target_seconds % 3600) / 60, (int)target_seconds % 60);
-
     // 上一个 seek 请求处理完毕后才能再进行新的 seek 请求
     if (!is->seek_req) {
         is->seek_pos = pos;
@@ -2450,34 +2412,17 @@ void VideoCtrl::stream_seek(VideoState *is, int64_t pos, int64_t rel) {
 }
 
 void VideoCtrl::stream_seek_incr(int incr) {
-    if (m_cur_stream == nullptr)
-        return;
-
-    double pos = get_master_clock(m_cur_stream);
-    if (std::isnan(pos))
-        // 转换为现实播放时长
-        pos = (double)m_cur_stream->seek_pos / AV_TIME_BASE;
-    // 最终要seek到的时间
-    pos += incr;
-    /*
-     * mark：如果设置了开始时间，那么seek不可能到开始时间之前，故seek的最小值取开始时间
-     */
-    if (m_cur_stream->ic->start_time != AV_NOPTS_VALUE && pos < m_cur_stream->ic->start_time / (double)AV_TIME_BASE)
-        pos = m_cur_stream->ic->start_time / (double)AV_TIME_BASE;
-    // 需要将时间转换成流时间基对应值，所以需要 * AV_TIME_BASE
-    stream_seek(m_cur_stream, (int64_t)(pos * AV_TIME_BASE), int64_t(incr * AV_TIME_BASE));
-}
-
-// 回退5s
-void VideoCtrl::stream_seek_back() {
-    double incr = -SEEK_INCR;
-    stream_seek_incr(incr);
-}
-
-// 前进5s
-void VideoCtrl::stream_seek_forward() {
-    double incr = SEEK_INCR;
-    stream_seek_incr(incr);
+    QMutexLocker lock(&m_stream_mutex);
+    if (!m_cur_stream || !m_cur_stream->ready || m_cur_stream->seek_req) return;
+    const int64_t delta = static_cast<int64_t>(incr) * AV_TIME_BASE;
+    const int64_t target = std::max(m_cur_stream->media_start,
+                                    addTimestamp(m_cur_stream->position_us.load(), delta));
+    stream_seek(m_cur_stream, target, delta);
+    const int seconds = static_cast<int>(std::clamp<int64_t>(target / AV_TIME_BASE, 0, INT_MAX));
+    if (incr > 0)
+        emit SigSeekForwardCompleted(seconds);
+    else
+        emit SigSeekBackCompleted(seconds);
 }
 
 // 切换流通道
@@ -2626,7 +2571,7 @@ void VideoCtrl::update_speed(float speed) {
     // todo：其实可以做个优化，如果当前播放速度和目标播放速度相同，那么就不用切换播放速度了，这样会省点时间
     // 先更新倍率，再更新时钟速度。set_clock_speed 内部会先 get_clock 保存当前值，再修改 speed，避免时钟跳变
     m_settings.setRate(speed);
-    if (m_cur_stream) {
+    if (m_cur_stream && m_cur_stream->ready) {
         set_clock_speed(&m_cur_stream->vidclk, speed);
         set_clock_speed(&m_cur_stream->audclk, speed);
     }
@@ -2638,7 +2583,10 @@ void VideoCtrl::update_speed(float speed) {
 
 bool VideoCtrl::OnExtractAudio(const QString &inputFile, const QString &outputFile)
 {
-    return m_audio_extraction_service.extract(inputFile, outputFile);
+    networkExtraction = MediaLocator::isNetworkStream(inputFile);
+    const bool ok = m_audio_extraction_service.extract(inputFile, outputFile);
+    networkExtraction = false;
+    return ok;
 }
 
 // ==================== 渲染目标切换（画中画） ====================

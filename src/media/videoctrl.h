@@ -44,8 +44,7 @@ public:
     bool get_playback_change();
     void set_playback_change(bool change);
     float get_playback_rate();
-    int64_t get_target_frequency();
-    int get_target_channels();
+
     bool is_normal_playback_rate();
     void OnSetSpeed(float speed) override; // 设置指定倍速
     void OnPause() override;
@@ -70,13 +69,10 @@ public:
 
     // 媒体信息快照（线程安全）：无正在播放的媒体时返回 valid == false
     MediaInfo mediaInfo() const override;
-signals:
-    void SigStop();
 private:
     explicit VideoCtrl(QObject *parent = nullptr);
 
     bool init();
-    bool ConnectionSignalSlots();
     VideoState* stream_open(const char* filename);
     void init_clock(Clock *c, int *queueSerial);
     void set_clock(Clock *c, double pts, int serial);
@@ -92,7 +88,7 @@ private:
     int get_video_frame(VideoState *is,AVFrame *frame);
     int queue_picture(VideoState *is, AVFrame *src_frame, double pts, double duration, int64_t pos, int serial);
     void do_exit(VideoState *is);
-    void stream_close(VideoState *is);
+    bool stream_close(VideoState *is);
     void stream_component_close(VideoState *is, int stream_index);
     void loop_thread(VideoState *curStream);
     void refresh_loop_wait_event(VideoState *is, SDL_Event *event);
@@ -112,8 +108,6 @@ private:
     void step_to_next_frame(VideoState *is);
     void stream_seek(VideoState *is, int64_t pos, int64_t rel);
     void stream_seek_incr(int incr);
-    void stream_seek_back();
-    void stream_seek_forward();
     void stream_cycle_channel(int media_type);
 
     // 渲染目标切换：applyPendingRenderTarget 必须运行在 SDL 线程（loop_thread）
@@ -140,8 +134,9 @@ private:
     void refreshMediaInfoBuffers(VideoState *is);
 private:
     bool m_init;
-    bool m_play_loop;
+    std::atomic<bool> m_play_loop;
     std::thread m_play_loop_thread;
+    QMutex m_stream_mutex; // Serializes command access with session detachment.
     VideoState* m_cur_stream;
 
     int m_screen_width;
@@ -154,7 +149,6 @@ private:
 
     PlaybackSettings m_settings; // 倍速、音量与逐帧强制播放标记
     WId m_play_wid;//播放窗口
-    bool m_stop_emitted; //标记是否已经发送过停止信号
     QString m_current_file; // 当前播放文件路径
     bool m_video_open; // 视频窗口打开状态
     AVRational m_frame_sar;            // 当前帧的宽高比
@@ -165,8 +159,8 @@ private:
      */
     mutable QMutex m_last_frame_mutex;
     AvFramePtr m_last_frame;             // 最后一帧的引用由 RAII 管理
-    bool m_idle_loop;                   // 空闲事件循环运行标志（true=运行中，类似 m_play_loop）
-    bool m_user_stop;                   // 用户主动停止标志（区分自然播放结束和用户点击停止）
+    std::atomic<bool> m_idle_loop;                   // 空闲事件循环运行标志（true=运行中，类似 m_play_loop）
+    std::atomic<bool> m_user_stop;                   // 用户主动停止标志（区分自然播放结束和用户点击停止）
     ClockController m_clock_controller;
     AudioExtractionService m_audio_extraction_service;
     AudioOutputDevice m_audio_output;

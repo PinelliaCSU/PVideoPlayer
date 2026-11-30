@@ -1,6 +1,7 @@
 #include "medialocator.h"
 
 #include <QFileInfo>
+#include <QUrl>
 #include <QStringList>
 
 namespace
@@ -32,6 +33,15 @@ bool isNetworkStream(const QString &locator)
            locator.startsWith("mmst://", Qt::CaseInsensitive) ||
            locator.startsWith("rtp://", Qt::CaseInsensitive) ||
            locator.startsWith("sdp://", Qt::CaseInsensitive);
+}
+
+bool canPersist(const QString &locator)
+{
+    if (!isNetworkStream(locator)) return true;
+    const QUrl url(locator, QUrl::StrictMode);
+    // Query parameters, fragments and RTMP play paths can carry bearer tokens.
+    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty()
+           && !url.hasQuery() && !url.hasFragment() && url.scheme() != QStringLiteral("rtmp");
 }
 
 bool isSupportedMediaFile(const QString &locator)

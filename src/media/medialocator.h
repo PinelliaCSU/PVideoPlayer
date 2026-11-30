@@ -9,6 +9,7 @@ namespace MediaLocator
 {
 // 是否是播放器支持的网络流地址
 bool isNetworkStream(const QString &locator);
+bool canPersist(const QString &locator);
 
 // 本地文件扩展名是否属于支持的媒体格式
 bool isSupportedMediaFile(const QString &locator);

@@ -2,6 +2,7 @@
 #define DATACTRL_H
 
 #define __STDC_CONSTANT_MACROS
+#include <atomic>
 #include <new>
 #include <string>
 #include <thread>
@@ -93,9 +94,9 @@ typedef struct MyAVPacketList {
 typedef struct PacketQueue {
     MyAVPacketList *first_pkt, *last_pkt;
     int nb_packets;
-    int size;
+    std::atomic<int64_t> size{0};
     int64_t duration;
-    int abort_request;
+    std::atomic<bool> abort_request{false};
     int serial;
     SDL_mutex *mutex;
     SDL_cond *cond;
@@ -196,12 +197,16 @@ typedef struct Decoder {
 typedef struct VideoState {
     std::thread read_tid; //读取线程
     AVInputFormat *iformat;
-    int abort_request; //停止读取标志
+    std::atomic<bool> abort_request{false}; //停止读取标志
     int force_refresh;
     int paused; //暂停播放标志，true代表现在处于暂停状态
     int last_paused;
     int queue_attachments_req;
-    int seek_req;
+    int64_t media_start = 0, media_duration = 0;
+    std::atomic<int64_t> position_us{0};
+    std::atomic<bool> ready{false};
+    std::atomic<bool> failed{false};
+    std::atomic<bool> seek_req{false};
     int seek_flags;
     int64_t seek_pos;
     int64_t seek_rel;
@@ -410,7 +415,8 @@ static void packet_queue_flush(PacketQueue *q)
 //数据包队列销毁
 static void packet_queue_destroy(PacketQueue *q)
 {
-    packet_queue_flush(q);
+    if (q->mutex)
+        packet_queue_flush(q);
     q->owned_cond.reset();
     q->owned_mutex.reset();
     q->cond = nullptr;

@@ -1,4 +1,6 @@
 #include "configutils.h"
+#include "medialocator.h"
+#include <algorithm>
 #include <QSettings>
 #include <QDir>
 #include <QStandardPaths>
@@ -39,18 +41,37 @@ void SaveVolume(double& volume)
 
 void LoadPlaylist(QStringList& playList)
 {
-    const QSettingsRepository settings = repository();
+    QSettings settings(configFilePath(), QSettings::IniFormat);
     playList = settings.value("playlist/files").toStringList();
+    const auto end = std::remove_if(playList.begin(), playList.end(),
+        [](const QString &locator) { return !MediaLocator::canPersist(locator); });
+    if (end != playList.end()) {
+        playList.erase(end, playList.end());
+        settings.setValue("playlist/files", playList);
+    }
+
+    // Older versions stored full locators in resume records and history as well.
+    settings.beginGroup("playback_pos");
+    for (const auto &group : settings.childGroups()) {
+        if (!MediaLocator::canPersist(settings.value(group + "/path").toString()))
+            settings.remove(group);
+    }
+    settings.endGroup();
+    LoadPlayHistory();
 }
 
 void SavePlaylist(QStringList& playList)
 {
-    QSettingsRepository settings = repository();
-    settings.setValue("playlist/files", playList);
+    QStringList storable;
+    for (const auto &locator : playList) {
+        if (MediaLocator::canPersist(locator)) storable.append(locator);
+    }
+    repository().setValue("playlist/files", storable);
 }
 
 void SavePlaybackPos(const QString& filePath, int seconds)
 {
+    if (!MediaLocator::canPersist(filePath)) return;
     QSettingsRepository settings = repository();
     // 使用文件路径的 hash 作为 key 前缀，避免路径中的特殊字符干扰 QSettings 的 key 解析
     QString key = QString("playback_pos/%1").arg(QString::number(qHash(filePath), 16));
@@ -60,6 +81,7 @@ void SavePlaybackPos(const QString& filePath, int seconds)
 
 int LoadPlaybackPos(const QString& filePath)
 {
+    if (!MediaLocator::canPersist(filePath)) return -1;
     const QSettingsRepository settings = repository();
     QString key = QString("playback_pos/%1").arg(QString::number(qHash(filePath), 16));
     QString savedPath = settings.value(key + "/path").toString();
@@ -84,9 +106,11 @@ void SavePlayHistory(const QList<PlayHistoryItem>& history)
     QSettings settings(configFilePath(), QSettings::IniFormat);
     settings.beginGroup("play_history");
     settings.remove("");  // 清空旧数据
-    settings.beginWriteArray("items", history.size());
+    settings.beginWriteArray("items");
+    int index = 0;
     for (int i = 0; i < history.size(); ++i) {
-        settings.setArrayIndex(i);
+        if (!MediaLocator::canPersist(history[i].filePath)) continue;
+        settings.setArrayIndex(index++);
         settings.setValue("path", history[i].filePath);
         settings.setValue("pos", history[i].lastPosition);
         settings.setValue("dur", history[i].totalDuration);
@@ -109,12 +133,13 @@ QList<PlayHistoryItem> LoadPlayHistory()
         item.lastPosition  = settings.value("pos", 0).toInt();
         item.totalDuration = settings.value("dur", 0).toInt();
         item.lastPlayed    = settings.value("time").toDateTime();
-        if (!item.filePath.isEmpty()) {
+        if (!item.filePath.isEmpty() && MediaLocator::canPersist(item.filePath)) {
             history.append(item);
         }
     }
     settings.endArray();
     settings.endGroup();
+    if (history.size() != size) SavePlayHistory(history);
     return history;
 }
 

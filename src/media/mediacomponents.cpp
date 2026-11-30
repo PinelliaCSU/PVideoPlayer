@@ -26,10 +26,9 @@ bool DemuxReader::open(const char *locator, InterruptCallback callback, void *op
     }
     allocated->interrupt_callback.callback = callback;
     allocated->interrupt_callback.opaque = opaque;
-    AVFormatContext *context = nullptr;
-    context = allocated;
+    AVFormatContext *context = allocated;
     if (avformat_open_input(&context, locator, nullptr, nullptr) < 0) {
-        avformat_free_context(allocated);
+        // avformat_open_input frees the supplied context on failure.
         return false;
     }
     if (avformat_find_stream_info(context, nullptr) < 0) {
