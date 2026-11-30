@@ -7,6 +7,7 @@
 #include <QMimeData>
 
 class PlaylistModel;
+class QLabel;
 
 namespace Ui {
 class Playlist;
@@ -44,6 +45,8 @@ signals:
     void SigClearRequested();
 
 private:
+    QLabel *_count = nullptr;
+    QLabel *_empty = nullptr;
     bool initUi();
     void connectSignalSlots();
 

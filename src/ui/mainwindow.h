@@ -38,6 +38,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
 
 private:
+    bool _queueBeforeFullScreen = true;
     void connectUiSignals();
     void connectControllerSignals();
     void registerShortcuts();

@@ -1,8 +1,10 @@
-/*当前组件，实际上是控制的QLabel的样式，即真正的图片显示区域*/
-QWidget{
-/*黑色背景，字体颜色为白色，边框1px，粗线条，黑色，无下边框线*/
-    background-color: #1a1a20;
-    color: white;
-    border: 1px solid black;
-    border-bottom: none;
-}
+QLabel#WelcomeHeading, QLabel#DropHint, QPushButton#OpenFile, QPushButton#OpenStream { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+QLabel#label { background: black; border: none; }
+QLabel#WelcomeHeading { color: #fff7f4; background: transparent; font-size: 29px; font-weight: 600; }
+QLabel#DropHint { color: #d7cdd6; background: transparent; font-size: 14px; }
+QPushButton#OpenFile, QPushButton#OpenStream { padding: 8px 16px; border-radius: 6px; font-size: 14px; }
+QPushButton#OpenFile { background: #e3cdfb; color: #271d32; border: 1px solid #e3cdfb; }
+QPushButton#OpenFile:hover { background: #f0e3fd; }
+QPushButton#OpenStream { background: #2b2938; color: #e6deec; border: 1px solid #625569; }
+QPushButton#OpenStream:hover { background: #44384b; }
+QPushButton#OpenFile:focus, QPushButton#OpenStream:focus { border: 2px solid white; }

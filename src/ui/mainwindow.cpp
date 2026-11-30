@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QShortcut>
+#include <QScreen>
 #include <QUrl>
 
 #include "appcontroller.h"
@@ -27,7 +28,13 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
 {
     Q_ASSERT(_controller != nullptr);
 
+#ifdef Q_OS_WIN
+    setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 9));
+#endif
     ui->setupUi(this);
+    ui->gridLayout->setContentsMargins(0, 0, 0, 0);
+    ui->verticalLayout->setContentsMargins(0, 0, 0, 0);
+    ui->verticalLayout->setSpacing(0);
     setWindowFlags(Qt::FramelessWindowHint);
     this->setWindowIcon(QIcon(":/res/icon.png"));
     setStyleSheet(GuiUtils::LoadQss(":/res/qss/mainwid.css"));
@@ -59,6 +66,10 @@ bool MainWindow::Init()
     // 视图通过接口访问播放能力，不再直接依赖 PlaybackService
     ui->show->SetPlaybackTarget(_controller);
     // 播放列表视图绑定应用控制器持有的数据模型
+    const QSize available = screen()->availableGeometry().size();
+    if (available.width() < 850) ui->Playlist->hide();
+    resize(size().boundedTo(available));
+    resizeDocks({ui->Playlist}, {240}, Qt::Horizontal);
     _playlist.SetPlaylistModel(_controller->playlistModel());
     /*
      * 渲染目标延迟提供：只有真正开始播放时才向 Show 查询原生窗口句柄。
@@ -158,6 +169,8 @@ void MainWindow::connectControllerSignals(){
     connect(_controller, &AppController::finished, this, &MainWindow::ShowControlBar);
     connect(_controller, &AppController::userStopped, ui->ctrlBar, &CtrlBar::OnUserStopFinished);
     connect(_controller, &AppController::userStopped, this, &MainWindow::ShowControlBar);
+    connect(_controller, &AppController::userStopped, ui->show, &Show::showWelcome);
+    connect(_controller, &AppController::errorOccurred, ui->show, &Show::showWelcome);
     connect(_controller, &AppController::userStopped, &_title, &Title::SlotOnStop);
 
     connect(_controller, &AppController::totalSecondsChanged, ui->ctrlBar, &CtrlBar::OnVideoTotalSeconds);
@@ -235,7 +248,7 @@ void MainWindow::SlotOnFullScreenBtnClicked(){
         this->showNormal();
         // 恢复之前隐藏的所有控制组件
         ui->ctrlBar->show();
-        ui->Playlist->show();
+        ui->Playlist->setVisible(_queueBeforeFullScreen);
         ui->Title->show();
         ui->statusBar->show();
         // 隐藏快捷键提示
@@ -249,6 +262,7 @@ void MainWindow::SlotOnFullScreenBtnClicked(){
             ui->show->SetPipActive(false);
         }
         // 隐藏所有控制组件，只保留视频画面
+        _queueBeforeFullScreen = !ui->Playlist->isHidden();
         ui->ctrlBar->hide();
         ui->Playlist->hide();
         ui->Title->hide();
@@ -274,25 +288,7 @@ void MainWindow::SlotOnMenuBtnClicked()
 }
 
 void MainWindow::SlotOnPlayListCtrlBtnClicked(){
-    int listWidth = ui->Playlist->width();
-    if(ui->Playlist->isHidden()) {
-        ui->Playlist->show();
-        // 窗口如果是常规状态，将其宽度加上列表宽度
-        if (!this->isMaximized() && !this->isFullScreen()) {
-            this->resize(this->width() + listWidth, this->height());
-        }
-    } else {
-        ui->Playlist->hide();
-        // 隐藏时，立刻缩小窗口宽度避免残影
-        if (!this->isMaximized() && !this->isFullScreen()) {
-            this->resize(this->width() - listWidth, this->height());
-        } else {
-            // 当最大化或全屏时，强制重绘来消除残影
-            ui->show->setAttribute(Qt::WA_OpaquePaintEvent, false);
-            ui->show->repaint();
-            ui->show->setAttribute(Qt::WA_OpaquePaintEvent, true);
-        }
-    }
+    ui->Playlist->setVisible(ui->Playlist->isHidden());
 }
 
 void MainWindow::initMenu(){
@@ -301,6 +297,8 @@ void MainWindow::initMenu(){
     QMenu* open_menu = _menu.addMenu(tr("打开"));
     QAction* act_open_file = open_menu->addAction(tr("打开文件 \t Ctrl + F"));
     QAction* act_open_stream = open_menu->addAction(tr("打开视频流 \t Ctrl + L"));
+    connect(ui->show, &Show::fileDialogRequested, act_open_file, &QAction::trigger);
+    connect(ui->show, &Show::streamDialogRequested, act_open_stream, &QAction::trigger);
     QAction* act_full_screen = _menu.addAction(tr("全屏/取消全屏 \t F11"));
     QAction* act_screenshot = _menu.addAction(tr("截图 \t Ctrl + S"));
     QAction* act_pip = _menu.addAction(tr("画中画 \t Ctrl + P"));

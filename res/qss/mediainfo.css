@@ -1,8 +1,8 @@
 /* 播放信息面板：与播放器整体深色风格保持一致 */
 
 QDialog#MediaInfoDialog {
-    background-color: #202129;
-    border: 1px solid black;
+    background-color: #191d27;
+    border: 1px solid #414453;
 }
 
 QLabel#MediaInfoTitle {
@@ -13,12 +13,12 @@ QLabel#MediaInfoTitle {
 QPushButton#MediaInfoCloseBtn {
     background: transparent;
     border: none;
-    color: #c4c6d2;
+    color: #b5bac9;
 }
 
 /* 鼠标悬浮/按下关闭按钮时与标题栏关闭按钮保持一致的反馈 */
 QPushButton#MediaInfoCloseBtn:hover {
-    color: Tomato;
+    color: #ffa9b2;
 }
 
 QPushButton#MediaInfoCloseBtn:pressed {
@@ -26,12 +26,12 @@ QPushButton#MediaInfoCloseBtn:pressed {
 }
 
 QFrame#MediaInfoSeparator {
-    background-color: #3a3b46;
+    background-color: #393746;
     border: none;
 }
 
 QLabel#MediaInfoFieldLabel {
-    color: #c4c6d2;
+    color: #b5bac9;
     font-size: 13px;
 }
 
@@ -41,6 +41,6 @@ QLabel#MediaInfoFieldValue {
 }
 
 QLabel#MediaInfoHint {
-    color: #c4c6d2;
+    color: #b5bac9;
     font-size: 13px;
 }

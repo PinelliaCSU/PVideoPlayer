@@ -13,6 +13,7 @@ public:
     explicit MediaList(QWidget *parent = nullptr);
     ~MediaList();
     bool Init();
+    void addFile();
 protected:
     //右键触发显示菜单
     void contextMenuEvent(QContextMenuEvent *);
@@ -22,7 +23,6 @@ signals:
     void SigClearList();
 private:
     bool initUi();
-    void addFile();
     void removeFile();
 private:
     QMenu _menu;

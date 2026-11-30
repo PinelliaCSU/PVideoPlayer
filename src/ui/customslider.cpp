@@ -1,5 +1,7 @@
 #include "customslider.h"
 #include "configutils.h"
+#include <QPainter>
+#include <QStyleOptionSlider>
 
 CustomSlider::CustomSlider(QWidget *parent):
     QSlider(parent),
@@ -14,6 +16,27 @@ CustomSlider::~CustomSlider()
 
 }
 
+
+void CustomSlider::paintEvent(QPaintEvent *)
+{
+    QStyleOptionSlider option;
+    initStyleOption(&option);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillRect(rect(), QColor("#151922"));
+    const int radius = 5;
+    const int span = qMax(0, width() - 2 * radius);
+    const int dx = QStyle::sliderPositionFromValue(minimum(), maximum(), sliderPosition(), span, option.upsideDown);
+    const qreal y = height() / 2.0;
+    const qreal x = radius + dx;
+    painter.setPen(QPen(QColor("#383e4d"), 4, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(radius, y), QPointF(radius + span, y));
+    painter.setPen(QPen(QColor("#b99edc"), 4, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(option.upsideDown ? radius + span : radius, y), QPointF(x, y));
+    painter.setPen(hasFocus() ? QPen(Qt::white, 2) : QPen(Qt::NoPen));
+    painter.setBrush(QColor("#decbf6"));
+    painter.drawEllipse(QPointF(x, y), radius, radius);
+}
 
 void CustomSlider::mousePressEvent(QMouseEvent *event){
     QSlider::mousePressEvent(event);

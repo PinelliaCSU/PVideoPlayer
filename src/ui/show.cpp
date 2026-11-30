@@ -8,10 +8,77 @@
 #include <QPropertyAnimation>
 #include <QGraphicsOpacityEffect>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
+#include <cmath>
 #include "guiutils.h"
 #include "playbackbackend.h"
 
 
+namespace {
+// Scalable landscape for the idle surface. SDL owns the separate playback surface.
+class WelcomePanel final : public QWidget
+{
+public:
+    using QWidget::QWidget;
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QLinearGradient sky(0, 0, width() * .8, height());
+        sky.setColorAt(0, QColor("#232337"));
+        sky.setColorAt(.56, QColor("#4e425b"));
+        sky.setColorAt(1, QColor("#b87972"));
+        p.fillRect(rect(), sky);
+
+        const QPointF sun(width() * .74, height() * .36);
+        const qreal radius = qMin(width(), height()) * .155;
+        QRadialGradient glow(sun, radius * 2.6);
+        glow.setColorAt(0, QColor(255, 188, 142, 100));
+        glow.setColorAt(1, Qt::transparent);
+        p.fillRect(rect(), glow);
+        QLinearGradient light(sun - QPointF(0, radius), sun + QPointF(0, radius));
+        light.setColorAt(0, QColor("#ffdeaf"));
+        light.setColorAt(1, QColor("#e69b8d"));
+        p.setPen(Qt::NoPen);
+        p.setBrush(light);
+        p.drawEllipse(sun, radius, radius);
+
+        // Each ridge has a different silhouette, with contours following the foreground.
+        auto ridge = [&](double elevation, double phase, double slope, const QColor &color, int contours) {
+            QPainterPath edge;
+            for (int i = 0; i <= 180; ++i) {
+                const double x = i / 180.0;
+                const double y = elevation + slope * x + .076 * std::sin(6.1*x + phase)
+                               + .028 * std::sin(14*x + phase) + .009 * std::sin(33*x + phase);
+                const QPointF point(x * width(), y * height());
+                if (!i) edge.moveTo(point); else edge.lineTo(point);
+            }
+            QPainterPath land(edge);
+            land.lineTo(width(), height());
+            land.lineTo(0, height());
+            land.closeSubpath();
+            p.fillPath(land, color);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(242, 209, 219, 30), 1));
+            p.drawPath(edge);
+            p.setPen(QPen(QColor(219, 194, 214, 15), 1));
+            for (int line = 1; line <= contours; ++line)
+                p.drawPath(edge.translated(0, line * height() / 39.0));
+        };
+        ridge(.59, 1.1, -.19, QColor("#715a70"), 0);
+        ridge(.55, 3.4, .06, QColor("#53465d"), 0);
+        ridge(.71, .5, -.10, QColor("#383447"), 0);
+        ridge(.72, 2.9, .12, QColor("#242636"), 8);
+
+        QLinearGradient shade(0, 0, width() * .85, 0);
+        shade.setColorAt(0, QColor(17, 18, 29, 178));
+        shade.setColorAt(1, Qt::transparent);
+        p.fillRect(rect(), shade);
+    }
+};
+}
 extern QMutex g_show_rect_mutex;
 
 Show::Show(QWidget *parent)
@@ -182,13 +249,36 @@ bool Show::initUi(){
 
     ui->label->clear();
 
-    // 设置样式 - 只设置文字颜色
-    _toastLabel->setStyleSheet(
-        "QLabel {"
-        "    color: #4169E1;"
-        "    border: none;"
-        "}"
-        );
+    _welcome = new WelcomePanel(this);
+    auto *layout = new QVBoxLayout(_welcome);
+    layout->setContentsMargins(32, 16, 32, 30);
+    layout->setSpacing(8);
+    layout->addStretch();
+    auto *heading = new QLabel(tr("选择要播放的视频"), _welcome);
+    heading->setObjectName("WelcomeHeading");
+    layout->addWidget(heading);
+    auto *hint = new QLabel(tr("拖入视频文件，或打开网络流。"), _welcome);
+    hint->setObjectName("DropHint");
+    layout->addWidget(hint);
+    layout->addSpacing(6);
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(8);
+    auto *file = new QPushButton(tr("打开文件"), _welcome);
+    auto *stream = new QPushButton(tr("打开网络流"), _welcome);
+    file->setObjectName("OpenFile");
+    stream->setObjectName("OpenStream");
+    actions->addWidget(file);
+    actions->addWidget(stream);
+    actions->addStretch();
+    layout->addLayout(actions);
+    connect(file, &QPushButton::clicked, this, &Show::fileDialogRequested);
+    connect(stream, &QPushButton::clicked, this, &Show::streamDialogRequested);
+    showWelcome();
+
+    const QString hintStyle = QStringLiteral(
+        "QLabel { color: #f5effa; background: #2b2636; border: 1px solid #51465f; border-radius: 7px; }");
+    _toastLabel->setStyleSheet(hintStyle);
+    _toastLabel->setAlignment(Qt::AlignCenter);
 
     // 设置为顶层窗口，避免继承父控件的样式表和背景
     _toastLabel->setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
@@ -197,16 +287,12 @@ bool Show::initUi(){
 
     // 设置字体
     QFont font = _toastLabel->font();
-    font.setPointSize(14);
+    font.setPointSize(10);
     _toastLabel->setFont(font);
 
     // 设置快捷键提示标签样式（居中显示）
-    _shortcutHintLabel->setStyleSheet(
-        "QLabel {"
-        "    color: #1cdb20;"
-        "    border: none;"
-        "}"
-        );
+    _shortcutHintLabel->setStyleSheet(hintStyle);
+    _shortcutHintLabel->setAlignment(Qt::AlignCenter);
 
     // 设置为顶层窗口，避免继承父控件的样式表和背景
     _shortcutHintLabel->setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
@@ -237,8 +323,18 @@ QString Show::getCurrentFile(){
 
 
 void Show::OnStartPlay(QString filename) {
+    _welcome->hide();
+    ui->label->show();
     _current_file = filename;
 }
+void Show::showWelcome()
+{
+    if (!_pipActive) ui->label->hide();
+    _welcome->setGeometry(rect());
+    _welcome->show();
+    _welcome->raise();
+}
+
 void Show::OnFrameDimensionsChanged(int nFrameWidth, int nFrameHeight)
 {
     qDebug() << "Show::OnFrameDimensionsChanged" << nFrameWidth << nFrameHeight;
@@ -255,6 +351,7 @@ void Show::OnFrameDimensionsChanged(int nFrameWidth, int nFrameHeight)
 }
 
 void Show::ChangeShow(){
+    if (_welcome) _welcome->setGeometry(rect());
     if (_pipActive) {
         // 画中画模式下视频容器由悬浮窗布局管理，不再跟随 Show 尺寸
         return;
@@ -393,6 +490,7 @@ void Show::SetPipActive(bool active)
         ui->label->setParent(this);
         ui->label->show();
         _pipActive = false;
+        if (!_welcome->isHidden()) ui->label->hide();
         ChangeShow();
     }
 

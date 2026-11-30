@@ -1,4 +1,5 @@
 #include "ctrlbar.h"
+#include <QTime>
 #include "ui_ctrlbar.h"
 #include <QActionGroup>
 #include <QEvent>
@@ -49,7 +50,7 @@ bool CtrlBar::Init(){
 
 void CtrlBar::OnSpeed(float speed)
 {
-    ui->SpeedBtn->setText(QString("倍数:%1").arg(speed));
+    ui->SpeedBtn->setText(QStringLiteral("%1×").arg(speed));
 
     // 同步菜单选中状态
     for (QAction *action : _speed_menu->actions()) {
@@ -58,6 +59,7 @@ void CtrlBar::OnSpeed(float speed)
 }
 
 bool CtrlBar::initUi(){
+    setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(GuiUtils::LoadQss(":/res/qss/ctrlbar.css"));
 
     //    设置按钮图片
@@ -272,7 +274,7 @@ void CtrlBar::OnStopFinished()
 {
     ui->PlaySlider->setValue(0);
     QTime stopTime(0, 0, 0);
-    ui->VideoPlayTimeTimeEdit->setTime(stopTime);
+    ui->VideoPlayTimeLabel->setText(stopTime.toString(QStringLiteral("HH:mm:ss")));
     GuiUtils::SetIcon(ui->PlayOrPauseBtn, 12, QChar(0xf04b));
     ui->PlayOrPauseBtn->setToolTip("点击播放");
 
@@ -283,8 +285,8 @@ void CtrlBar::OnUserStopFinished()
 {
     ui->PlaySlider->setValue(0);
     QTime stopTime(0, 0, 0);
-    ui->VideoTotalTimeTimeEdit->setTime(stopTime);
-    ui->VideoPlayTimeTimeEdit->setTime(stopTime);
+    ui->VideoTotalTimeLabel->setText(stopTime.toString(QStringLiteral("HH:mm:ss")));
+    ui->VideoPlayTimeLabel->setText(stopTime.toString(QStringLiteral("HH:mm:ss")));
     GuiUtils::SetIcon(ui->PlayOrPauseBtn, 12, QChar(0xf04b));
     ui->PlayOrPauseBtn->setToolTip("点击播放");
 
@@ -325,7 +327,7 @@ void CtrlBar::OnVideoTotalSeconds(int seconds)
     tmm = (seconds % 3600) / 60;
     tss = seconds % 60;
     QTime totalTime(thh, tmm, tss);
-    ui->VideoTotalTimeTimeEdit->setTime(totalTime);
+    ui->VideoTotalTimeLabel->setText(totalTime.toString(QStringLiteral("HH:mm:ss")));
 }
 
 void CtrlBar::OnVideoPlaySeconds(int seconds)
@@ -341,7 +343,7 @@ void CtrlBar::OnVideoPlaySeconds(int seconds)
     tmm = (seconds % 3600) / 60;
     tss = seconds % 60;
     QTime totalTime(thh, tmm, tss);
-    ui->VideoPlayTimeTimeEdit->setTime(totalTime);
+    ui->VideoPlayTimeLabel->setText(totalTime.toString(QStringLiteral("HH:mm:ss")));
 
     if(seconds >= 0) {
         ui->PlaySlider->setValue(seconds * 1.0 / _total_play_seconds * ConfigUtils::MAX_SLIDER_VALUE);

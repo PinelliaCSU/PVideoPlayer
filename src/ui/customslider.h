@@ -14,6 +14,7 @@ public:
     CustomSlider(QWidget *parent=nullptr);
     ~CustomSlider();
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *ev);
     void mouseReleaseEvent(QMouseEvent *ev);
     void mouseMoveEvent(QMouseEvent *ev);

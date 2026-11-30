@@ -1,40 +1,15 @@
-/* 作用于所有组件，注意，*的优先级最低，一旦有其他的生效了那么*的样式就无效*/
-*{
-/*背景设置为灰色，文本颜色设置为白色*/
-    background: #2e2f37;
-    color: white;
-    font-size: 18px; /*字体大小暂时这样设置*/
-}
-
-/*列表组件 */
-QListWidget{
-/*边框为1px，粗线条，黑色*/
-    border: 1px solid Black;
-}
-
-/*列表的里面的元素的鼠标悬浮时事件*/
-QListWidget::item:hover{
-/* 内边距0px，外边距1px，文本颜色为青色，边框为1px，粗线条，青色*/
-    padding: 0px;
-    margin: 1px;
-    color: Cyan;
-    border: 1px solid Cyan;
-}
-
-/*列表的里面的元素的鼠标选中时事件*/
-QListWidget::item:selected{
-/* 背景色为青色，内边距0px，外边距1px，文本颜色为青色，边框为1px，粗线条，青色*/
-    background: Cyan;
-    padding: 0px;
-    margin: 1px;
-    color: black;
-    border: 1px solid Cyan;
-}
-
-/*提示*/
-QToolTip {
-/*设置无边框，背景颜色为黑色，字体颜色为白色*/
-    border: none;
-    background-color: #2e2f37;
-    color: white;
-}
+QLabel#QueueHeading, QLabel#QueueEmpty, QLabel#QueueCount, QListView { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+QWidget#PlaylistPanel { background: #191d27; }
+QLabel#QueueHeading { color: #f0eef6; font-size: 16px; font-weight: 600; }
+QLabel#QueueCount { color: #c9b4e4; background: #302a3e; padding: 2px 7px; border-radius: 8px; font-size: 12px; }
+QLabel#QueueEmpty { color: #a5aaba; background: transparent; font-size: 13px; }
+QPushButton#QueueAdd { color: #e3d7f3; background: #2b2937; border: 1px solid #494051; border-radius: 6px; }
+QPushButton#QueueAdd:hover, QPushButton#QueueAdd:focus { background: #40354e; border-color: #b59aca; }
+QListView { background: transparent; color: #d7d9e2; border: none; outline: none; font-size: 13px; }
+QListView::item { padding: 7px 10px; border: 1px solid transparent; border-radius: 5px; }
+QListView::item:hover { background: #272c39; }
+QListView::item:selected { color: #efe1ff; background: #393146; border-left: 3px solid #c9aaed; }
+QListView::item:focus { border-color: #8b7b9f; }
+QScrollBar:vertical { background: transparent; width: 7px; }
+QScrollBar::handle:vertical { background: #505464; min-height: 24px; border-radius: 3px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }

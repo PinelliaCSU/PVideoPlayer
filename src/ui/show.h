@@ -34,6 +34,7 @@ public:
     void HideShortcutHint(); // 强制隐藏快捷键提示
     QString getCurrentFile();
     void OnStartPlay(QString filename);
+    void showWelcome();
 
     // 画中画：把视频画面移入可拖动的置顶悬浮小窗，主窗口继续可用，播放不中断
     bool IsPipActive() const;
@@ -53,6 +54,8 @@ private:
 
 signals:
     void SigOpenFile(QString strFile);
+    void fileDialogRequested();
+    void streamDialogRequested();
     void SigExitFullScreen();
     void SigTogglePlay();   //点击视频实现暂停
     void SigUserInteraction(); // 鼠标或触摸操作，用于唤醒控制栏
@@ -63,6 +66,7 @@ private slots:
     void OnShortcutHintTimeout();
 private:
     Ui::Show *ui;
+    QWidget *_welcome = nullptr;
 
     int _nLastFrameWidth; //缓存当前播放视频帧的原始宽度和高度，与保持原始图像的宽高比
     int _nLastFrameHeight;

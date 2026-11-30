@@ -1,6 +1,7 @@
 #include "title.h"
 #include "ui_title.h"
 #include <QFileInfo>
+#include <QUrl>
 #include <QMessageBox>
 #include "guiutils.h"
 #include "medialocator.h"
@@ -45,7 +46,9 @@ void Title::SlotOnPlay(QString filePath)
     qDebug() << "Title::SlotOnPlay";
     QFileInfo fileInfo(filePath);
     if(fileInfo.isFile() || isNetworkStream) {
-        ui->MovieNameLab->setText(fileInfo.fileName());
+        const QString name = isNetworkStream ? QUrl(filePath).host() : fileInfo.fileName();
+        ui->MovieNameLab->setText(name);
+        ui->MovieNameLab->setToolTip(name);
         //        todo：加一个异常情况判断，即文件被删除了
     } else {
         QMessageBox::warning(this, tr("文件不存在"),
@@ -58,10 +61,23 @@ void Title::SlotOnPlay(QString filePath)
 void Title::SlotOnStop()
 {
     ui->MovieNameLab->clear();
+    ui->MovieNameLab->setToolTip({});
 }
 
 bool Title::initUi()
 {
+    ui->horizontalLayout->setContentsMargins(14, 0, 8, 0);
+    ui->horizontalLayout->setSpacing(3);
+    auto *mark = new QLabel(QString(QChar(0xf04b)), this);
+    mark->setObjectName("BrandMark");
+    mark->setFont(QFont("FontAwesome", 9));
+    mark->setFixedSize(25, 25);
+    mark->setAlignment(Qt::AlignCenter);
+    ui->horizontalLayout->insertWidget(0, mark);
+    ui->MenuBtn->setText(QStringLiteral("PVideoPlayer  ▾"));
+    ui->MovieNameLab->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ui->horizontalLayout->setStretchFactor(ui->MovieNameLab, 1);
+    ui->MovieNameLab->setTextFormat(Qt::PlainText);
     //    鼠标悬浮在按钮上显示的文本
     ui->MenuBtn->setToolTip("显示主菜单");
     ui->MinBtn->setToolTip("最小化");
